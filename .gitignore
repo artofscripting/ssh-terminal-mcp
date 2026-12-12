@@ -1,0 +1,21 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.pem
+*.key
+!*.key.example
+.ssh-terminal-mcp/
+coverage/
+.vscode/
+.idea/
+service/
+
+# installer build artifacts
+build/
+dist-installer/
+

@@ -1,0 +1,342 @@
+; ============================================================================
+;  SSH Terminal MCP - Windows installer (Inno Setup)
+;
+;  Produces a single, self-contained setup.exe that:
+;    * installs a self-contained server executable (Node runtime embedded via
+;      a Single Executable Application - no Node.js needed on the target)
+;    * registers it as an auto-start Windows service via WinSW
+;    * lets the server auto-generate its API key on first start
+;    * surfaces the API key + client config to the user
+;    * upgrades cleanly (stops a prior service, including old install.ps1 ones)
+;    * uninstalls the service and (optionally) the saved data
+;
+;  Build:  "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\ssh-terminal-mcp.iss
+; ============================================================================
+
+#define MyAppName "SSH Terminal MCP"
+#define MyAppVersion "1.3.0"
+#define MyAppPublisher "SSH Terminal MCP"
+#define MyAppExeName "ssh-terminal-mcp.exe"
+#define MyServiceId "ssh-terminal"
+
+[Setup]
+AppId={{B7F3A2C1-5E4D-4A9B-8C2E-1F6D3A9B4C77}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+VersionInfoVersion={#MyAppVersion}
+VersionInfoDescription={#MyAppName} Setup
+DefaultDirName={autopf}\ssh-terminal
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
+OutputDir=..\dist-installer
+OutputBaseFilename=SSH-Terminal-MCP-Setup-{#MyAppVersion}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+SetupMutex=SSHTerminalMcpSetupMutex
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Dirs]
+Name: "{app}\logs"
+Name: "{commonappdata}\ssh-terminal"
+
+[Files]
+Source: "..\build\payload\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\payload\winsw.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+; Remove payloads from a previous install.ps1 / older installer so nothing lingers.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\dist"
+Type: filesandordirs; Name: "{app}\node_modules"
+Type: files; Name: "{app}\mcp-server.exe"
+Type: files; Name: "{app}\mcp-server.xml"
+Type: files; Name: "{app}\node.exe"
+Type: files; Name: "{app}\package.json"
+Type: files; Name: "{app}\package-lock.json"
+
+[Icons]
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\connect-info.txt"; Description: "View connection info (endpoints + API key + client config)"; Flags: postinstall shellexec skipifsilent
+Filename: "{group}\{#MyAppName} Docs.url"; Description: "Open the documentation page in a browser"; Flags: postinstall shellexec skipifsilent unchecked
+
+[UninstallDelete]
+Type: files; Name: "{app}\winsw.xml"
+Type: files; Name: "{app}\connect-info.txt"
+Type: filesandordirs; Name: "{app}\logs"
+Type: files; Name: "{group}\{#MyAppName} Docs.url"
+Type: files; Name: "{group}\{#MyAppName} Terminal.url"
+
+[Code]
+var
+  ParamsPage: TInputQueryWizardPage;
+
+const
+  SERVICE_ID = '{#MyServiceId}';
+
+function XmlEscape(const S: string): string;
+begin
+  Result := S;
+  StringChangeEx(Result, '&', '&amp;', True);
+  StringChangeEx(Result, '<', '&lt;', True);
+  StringChangeEx(Result, '>', '&gt;', True);
+  StringChangeEx(Result, '"', '&quot;', True);
+end;
+
+procedure InitializeWizard;
+begin
+  ParamsPage := CreateInputQueryPage(wpSelectDir,
+    'Server Configuration',
+    'Configure the SSH Terminal MCP HTTP service.',
+    'These values are written into the Windows service. Re-run Setup to change them later.' + #13#10 +
+    'The API key is generated automatically on first start; Setup will show it when finished.');
+  ParamsPage.Add('Bind address (use 127.0.0.1 for localhost only):', False);
+  ParamsPage.Add('Port:', False);
+  ParamsPage.Add('Allowed browser origins for CORS (comma-separated; origin only, no path):', False);
+  ParamsPage.Values[0] := '127.0.0.1';
+  ParamsPage.Values[1] := '5500';
+  { CORS matches the request Origin exactly (scheme+host+port), so one origin
+    entry covers every page/path on that host, e.g. the AI-Cyber-Operator pages. }
+  ParamsPage.Values[2] := 'https://artofscripting.github.io';
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  p: Integer;
+begin
+  Result := True;
+  if (ParamsPage <> nil) and (CurPageID = ParamsPage.ID) then
+  begin
+    if Trim(ParamsPage.Values[0]) = '' then
+    begin
+      MsgBox('Please enter a bind address (for example 127.0.0.1).', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+    p := StrToIntDef(Trim(ParamsPage.Values[1]), -1);
+    if (p < 1) or (p > 65535) then
+    begin
+      MsgBox('Port must be a number between 1 and 65535.', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+{ Stop + remove any already-installed service before files are replaced,
+  so the running executable is not locked. Covers this installer's WinSW,
+  the older install.ps1 wrapper (mcp-server.exe), and a raw SCM entry. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  rc: Integer;
+  winsw, oldWrap: string;
+begin
+  Result := '';
+  winsw := ExpandConstant('{app}\winsw.exe');
+  oldWrap := ExpandConstant('{app}\mcp-server.exe');
+  if FileExists(winsw) then
+  begin
+    Exec(winsw, 'stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(winsw, 'uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+  end;
+  if FileExists(oldWrap) then
+  begin
+    Exec(oldWrap, 'stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(oldWrap, 'uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+  end;
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + SERVICE_ID, '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ssh-teminal', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(2500);
+end;
+
+procedure WriteServiceXml(const HostAddr, Port, Cors, DataDir, VaultUser, UserProfile: string);
+var
+  xml, envs: string;
+begin
+  envs :=
+    '  <env name="TRANSPORT" value="http" />' + #13#10 +
+    '  <env name="HOST" value="' + XmlEscape(HostAddr) + '" />' + #13#10 +
+    '  <env name="PORT" value="' + XmlEscape(Port) + '" />' + #13#10 +
+    '  <env name="SSH_TERMINAL_MCP_HOME" value="' + XmlEscape(DataDir) + '" />' + #13#10 +
+    '  <env name="SSH_TERMINAL_MCP_VAULT_USER" value="' + XmlEscape(VaultUser) + '" />' + #13#10 +
+    '  <env name="USERNAME" value="' + XmlEscape(VaultUser) + '" />' + #13#10 +
+    '  <env name="USERPROFILE" value="' + XmlEscape(UserProfile) + '" />' + #13#10 +
+    '  <env name="HOME" value="' + XmlEscape(UserProfile) + '" />' + #13#10;
+  if Trim(Cors) <> '' then
+    envs := envs + '  <env name="SSH_TERMINAL_CORS_ORIGINS" value="' + XmlEscape(Cors) + '" />' + #13#10;
+
+  xml :=
+    '<service>' + #13#10 +
+    '  <id>' + SERVICE_ID + '</id>' + #13#10 +
+    '  <name>{#MyAppName}</name>' + #13#10 +
+    '  <description>SSH Terminal MCP Streamable HTTP server (API key required). Endpoint http://' +
+        XmlEscape(HostAddr) + ':' + XmlEscape(Port) + '/mcp</description>' + #13#10 +
+    '  <executable>' + XmlEscape(ExpandConstant('{app}\{#MyAppExeName}')) + '</executable>' + #13#10 +
+    '  <workingdirectory>' + XmlEscape(ExpandConstant('{app}')) + '</workingdirectory>' + #13#10 +
+    '  <logpath>' + XmlEscape(ExpandConstant('{app}\logs')) + '</logpath>' + #13#10 +
+    '  <log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>' + #13#10 +
+    '  <onfailure action="restart" delay="5 sec"/>' + #13#10 +
+    '  <onfailure action="restart" delay="10 sec"/>' + #13#10 +
+    '  <onfailure action="none"/>' + #13#10 +
+    '  <resetfailure>1 hour</resetfailure>' + #13#10 +
+    '  <startmode>Automatic</startmode>' + #13#10 +
+    '  <delayedAutoStart>true</delayedAutoStart>' + #13#10 +
+    envs +
+    '</service>' + #13#10;
+
+  SaveStringToFile(ExpandConstant('{app}\winsw.xml'), xml, False);
+end;
+
+procedure WriteConnectInfo(const HostAddr, Port, ApiKey, DataDir: string);
+var
+  info, keyShown, base: string;
+begin
+  base := 'http://' + HostAddr + ':' + Port;
+  if ApiKey <> '' then
+    keyShown := ApiKey
+  else
+    keyShown := '(not captured yet - see ' + DataDir + '\api-key, or the service log)';
+
+  info :=
+    '{#MyAppName} - Connection Info' + #13#10 +
+    '====================================' + #13#10 + #13#10 +
+    'The server runs as the auto-start Windows service "' + SERVICE_ID + '".' + #13#10 + #13#10 +
+    'Endpoints:' + #13#10 +
+    '  MCP:      ' + base + '/mcp        (API key required)' + #13#10 +
+    '  Docs:     ' + base + '/docs       (public)' + #13#10 +
+    '  Terminal: ' + base + '/terminal   (enter API key in page)' + #13#10 +
+    '  Health:   ' + base + '/health     (public)' + #13#10 + #13#10 +
+    'API key:' + #13#10 +
+    '  ' + keyShown + #13#10 + #13#10 +
+    'Config / data dir: ' + DataDir + #13#10 +
+    '  (hosts.json, api-key, encrypted secrets)' + #13#10 +
+    'Service logs:      ' + ExpandConstant('{app}\logs') + #13#10 + #13#10 +
+    '--------------------------------------------------------------------' + #13#10 +
+    'Add to Claude Code (CLI):' + #13#10 + #13#10 +
+    '  claude mcp add --transport http ssh-terminal ' + base + '/mcp --header "Authorization: Bearer ' + keyShown + '"' + #13#10 + #13#10 +
+    'Add to Cursor / Claude Desktop (mcp.json):' + #13#10 + #13#10 +
+    '  {' + #13#10 +
+    '    "mcpServers": {' + #13#10 +
+    '      "ssh-terminal": {' + #13#10 +
+    '        "type": "http",' + #13#10 +
+    '        "url": "' + base + '/mcp",' + #13#10 +
+    '        "headers": { "Authorization": "Bearer ' + keyShown + '" }' + #13#10 +
+    '      }' + #13#10 +
+    '    }' + #13#10 +
+    '  }' + #13#10 + #13#10 +
+    '--------------------------------------------------------------------' + #13#10 +
+    'Manage the service:' + #13#10 +
+    '  net stop ' + SERVICE_ID + '   /   net start ' + SERVICE_ID + #13#10 +
+    '  "' + ExpandConstant('{app}\winsw.exe') + '" status' + #13#10 + #13#10 +
+    'To uninstall: Settings > Apps, or the Start Menu uninstall shortcut.' + #13#10;
+
+  SaveStringToFile(ExpandConstant('{app}\connect-info.txt'), info, False);
+end;
+
+procedure WriteStartMenuShortcuts(const HostAddr, Port: string);
+var
+  base: string;
+begin
+  base := 'http://' + HostAddr + ':' + Port;
+  ForceDirectories(ExpandConstant('{group}'));
+  SaveStringToFile(ExpandConstant('{group}\{#MyAppName} Docs.url'),
+    '[InternetShortcut]' + #13#10 + 'URL=' + base + '/docs' + #13#10, False);
+  SaveStringToFile(ExpandConstant('{group}\{#MyAppName} Terminal.url'),
+    '[InternetShortcut]' + #13#10 + 'URL=' + base + '/terminal' + #13#10, False);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  rc, i: Integer;
+  dataDir, apiKey, hostAddr, port, cors, vaultUser, userProfile, keyFile: string;
+  raw: AnsiString;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    hostAddr := Trim(ParamsPage.Values[0]);
+    port := Trim(ParamsPage.Values[1]);
+    cors := Trim(ParamsPage.Values[2]);
+    dataDir := ExpandConstant('{commonappdata}\ssh-terminal');
+    vaultUser := GetEnv('USERNAME');
+    userProfile := GetEnv('USERPROFILE');
+    if vaultUser = '' then vaultUser := 'ssh-terminal-mcp';
+    if userProfile = '' then userProfile := ExpandConstant('{commonappdata}\ssh-terminal');
+
+    ForceDirectories(dataDir);
+    ForceDirectories(ExpandConstant('{app}\logs'));
+
+    WriteServiceXml(hostAddr, port, cors, dataDir, vaultUser, userProfile);
+
+    Exec(ExpandConstant('{app}\winsw.exe'), 'install', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(ExpandConstant('{app}\winsw.exe'), 'start', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+
+    { The service generates the API key into DataDir\api-key on first start. }
+    keyFile := dataDir + '\api-key';
+    apiKey := '';
+    for i := 1 to 12 do
+    begin
+      Sleep(1000);
+      if FileExists(keyFile) then
+      begin
+        if LoadStringFromFile(keyFile, raw) then
+        begin
+          apiKey := Trim(String(raw));
+          if apiKey <> '' then Break;
+        end;
+      end;
+    end;
+
+    WriteConnectInfo(hostAddr, port, apiKey, dataDir);
+    WriteStartMenuShortcuts(hostAddr, port);
+
+    if apiKey <> '' then
+      MsgBox('{#MyAppName} is installed and running.' + #13#10 + #13#10 +
+             'Endpoint: http://' + hostAddr + ':' + port + '/mcp' + #13#10 +
+             'API key:  ' + apiKey + #13#10 + #13#10 +
+             'Full connection info and client config were saved to:' + #13#10 +
+             ExpandConstant('{app}\connect-info.txt'), mbInformation, MB_OK)
+    else
+      MsgBox('{#MyAppName} is installed, but the API key was not captured yet.' + #13#10 +
+             'The service may still be starting. Check:' + #13#10 +
+             dataDir + '\api-key' + #13#10 + 'and the logs in ' + ExpandConstant('{app}\logs'),
+             mbInformation, MB_OK);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  rc: Integer;
+  exe, dataDir: string;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    exe := ExpandConstant('{app}\winsw.exe');
+    if FileExists(exe) then
+    begin
+      Exec(exe, 'stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+      Exec(exe, 'uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
+      Sleep(1500);
+    end;
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + SERVICE_ID, '', SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(ExpandConstant('{sys}\sc.exe'), 'delete ' + SERVICE_ID, '', SW_HIDE, ewWaitUntilTerminated, rc);
+
+    dataDir := ExpandConstant('{commonappdata}\ssh-terminal');
+    if DirExists(dataDir) then
+    begin
+      if MsgBox('Remove configuration and saved data (hosts, API key, encrypted secrets) in:' + #13#10 +
+                dataDir + '?' + #13#10 + #13#10 +
+                'Choose No to keep them for a future reinstall.', mbConfirmation, MB_YESNO) = IDYES then
+        DelTree(dataDir, True, True, True);
+    end;
+  end;
+end;

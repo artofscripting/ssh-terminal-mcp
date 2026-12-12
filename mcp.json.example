@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ssh-terminal": {
+      "type": "http",
+      "url": "http://127.0.0.1:5500/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_KEY"
+      }
+    }
+  }
+}

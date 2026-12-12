@@ -1,0 +1,51 @@
+{
+  "name": "ssh-terminal-mcp",
+  "version": "1.3.0",
+  "description": "MCP server for persistent SSH terminal sessions with password and key authentication, interactive PTY shells, monitoring, and SFTP.",
+  "type": "module",
+  "bin": {
+    "ssh-terminal-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "build:installer": "powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "smoke": "tsx scripts/smoke.ts",
+    "list-tools": "tsx scripts/list-tools.ts"
+  },
+  "engines": {
+    "node": ">=20.3"
+  },
+  "keywords": [
+    "mcp",
+    "ssh",
+    "terminal",
+    "pty",
+    "sftp",
+    "model-context-protocol"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/express": "^2.0.2",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.3.1",
+    "express": "^5.3.0",
+    "ssh2": "^1.17.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.0.0",
+    "@types/ssh2": "^1.15.5",
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.3"
+  }
+}
