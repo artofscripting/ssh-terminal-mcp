@@ -5,6 +5,7 @@ import {
   DEFAULT_PORT,
   type HostKeyPolicy,
 } from "../constants.js";
+import { registerSecret } from "../logging/redact.js";
 import { secretVault } from "../secrets/vault.js";
 import type { AuthMethod, ConnectOptions, HostProfile, ShellKind } from "../types.js";
 import { detectAuthMethods } from "../profiles/store.js";
@@ -131,6 +132,13 @@ export function resolveTarget(
       "No authentication method available. Provide password / passwordEnv / passwordSecret, privateKey/privateKeyPath, or SSH agent (SSH_AUTH_SOCK)."
     );
   }
+
+  // Register resolved credentials so they are scrubbed from audit logs even if
+  // they later surface inside command output (e.g. a user cats a config file).
+  registerSecret(password, "password");
+  registerSecret(passphrase, "passphrase");
+  if (typeof privateKey === "string") registerSecret(privateKey, "privatekey");
+  else if (Buffer.isBuffer(privateKey)) registerSecret(privateKey.toString("utf8"), "privatekey");
 
   const port = merged.port ?? profile?.port ?? DEFAULT_PORT;
   const jumpChain = parseJumpChain(merged.jumpHost ?? profile?.jumpHost);

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { SERVER_NAME, SERVER_VERSION } from "./constants.js";
+import { instrumentToolLogging } from "./logging/instrument.js";
 import { registerPrompts } from "./prompts.js";
 import { registerResources } from "./resources.js";
 import { registerConfigTools } from "./tools/config.js";
@@ -18,6 +19,9 @@ export function createServer(): McpServer {
     name: SERVER_NAME,
     version: SERVER_VERSION,
   });
+
+  // Audit logging must wrap registerTool before any tool is registered.
+  instrumentToolLogging(server);
 
   registerHostTools(server);
   registerConfigTools(server);

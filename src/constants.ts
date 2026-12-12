@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const SERVER_NAME = "ssh-terminal-mcp";
-export const SERVER_VERSION = "1.3.0";
+export const SERVER_VERSION = "1.4.0";
 
 export const DEFAULT_PORT = 22;
 export const DEFAULT_COLS = 120;

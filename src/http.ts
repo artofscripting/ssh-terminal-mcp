@@ -18,6 +18,8 @@ import {
 import { SERVER_NAME, SERVER_VERSION } from "./constants.js";
 import { renderDocsHtml } from "./docs-page.js";
 import { onShellOutput, setMcpNotifier } from "./events.js";
+import { auditLog, prepareAuditFile } from "./logging/logger.js";
+import { registerSecret } from "./logging/redact.js";
 import { createServer } from "./server.js";
 import { sshManager } from "./ssh/manager.js";
 import { renderTerminalHtml } from "./terminal-page.js";
@@ -34,7 +36,9 @@ export async function startHttpServer(
   const host = options.host ?? process.env.HOST ?? "127.0.0.1";
   const port = Number(options.port ?? process.env.PORT ?? 5500);
 
+  prepareAuditFile();
   const { key: apiKey, source } = loadOrCreateApiKey();
+  registerSecret(apiKey, "api-key");
   const requireApiKey = createApiKeyMiddleware(apiKey);
   const corsOrigins = parseCorsOrigins();
   const corsMiddleware = createCorsMiddleware(corsOrigins);
@@ -160,6 +164,16 @@ export async function startHttpServer(
         Boolean(appendEnter),
         true
       );
+      auditLog.log({
+        event: "web.write",
+        category: "web",
+        tool: "terminal_write",
+        outcome: "ok",
+        target: { sessionId: String(sessionId) },
+        summary: `web terminal write · ${sessionId}`,
+        args: { data, appendEnter: Boolean(appendEnter) },
+        result: { bytesWritten: result.bytesWritten },
+      });
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -191,6 +205,18 @@ export async function startHttpServer(
   } else {
     console.error(`  CORS     off (set ${CORS_ORIGINS_ENV} for browser clients)`);
   }
+  if (auditLog.enabled) {
+    console.error(`  Audit    syslog ${auditLog.describeTarget()}`);
+  }
+
+  auditLog.log({
+    event: "server.start",
+    category: "server",
+    level: "notice",
+    summary: `${SERVER_NAME} v${SERVER_VERSION} listening on ${host}:${port}`,
+    target: { host, port, transport: "http" },
+    corsOrigins,
+  });
   if (source === "generated") {
     console.error(`  API key  generated and saved to ${API_KEY_FILE}`);
     console.error(`           ${apiKey}`);
@@ -203,6 +229,12 @@ export async function startHttpServer(
 
   const close = async () => {
     setMcpNotifier(undefined);
+    auditLog.log({
+      event: "server.stop",
+      category: "server",
+      level: "notice",
+      summary: `${SERVER_NAME} shutting down`,
+    });
     try {
       sshManager.disconnectAll();
     } catch {
@@ -212,6 +244,7 @@ export async function startHttpServer(
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
+    auditLog.close();
   };
 
   return { host, port, baseUrl, close };

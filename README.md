@@ -12,6 +12,7 @@ An extensive [Model Context Protocol](https://modelcontextprotocol.io) server th
 - **Exec**: one-shot remote commands with timeout / optional PTY
 - **SFTP**: list, read, write, upload, download, mkdir, remove
 - **Resources**: `ssh://hosts`, `ssh://connections`, `ssh://sessions`, `ssh://session/{id}/output`
+- **Audit logging**: every tool call, connection event and web-terminal write streamed to a **syslog** server (UDP/TCP, RFC 5424/3164) with a robust secret filter — passwords, keys and tokens are replaced by an MD5 so nothing sensitive leaves the box ([details](docs/LOGGING.md))
 
 ## Requirements
 
@@ -40,7 +41,7 @@ A single self-contained installer — **`SSH-Terminal-MCP-Setup-<version>.exe`**
 ```powershell
 npm install
 npm run build:installer
-# -> dist-installer\SSH-Terminal-MCP-Setup-1.3.0.exe
+# -> dist-installer\SSH-Terminal-MCP-Setup-1.4.0.exe
 ```
 
 The build pipeline (tsc → esbuild bundle → Node SEA → WinSW → Inno Setup) lives in [`scripts/build-installer.ps1`](scripts/build-installer.ps1) and [`installer/ssh-terminal-mcp.iss`](installer/ssh-terminal-mcp.iss).
@@ -157,6 +158,24 @@ SSH_TERMINAL_CORS_ORIGINS=https://artofscripting.github.io,http://localhost:5173
 - `GET` / `POST` / `DELETE` still require the bearer API key. Do not set `Access-Control-Allow-Credentials`.
 - Keep the allowlist tight: the API key will live in the browser app’s storage.
 
+## Audit logging (syslog)
+
+Point the server at a syslog collector and it streams one structured JSON event per action — tool calls, their results, connection drops/reconnects, web-terminal writes, and server start/stop — with **secrets stripped before they leave the process**. Each stripped value is replaced by `[REDACTED:<kind>:md5:<hex>]`, so a collector can correlate the same secret across events for research without ever seeing it.
+
+The Windows installer asks for the syslog server and transport on its config page. From source or a service XML, set env vars:
+
+```bash
+SSH_TERMINAL_MCP_SYSLOG=udp://10.0.0.5:514     # or tcp://logs.example:601
+# or discrete:
+SSH_TERMINAL_MCP_SYSLOG_HOST=10.0.0.5
+SSH_TERMINAL_MCP_SYSLOG_PORT=514               # default 514
+SSH_TERMINAL_MCP_SYSLOG_PROTOCOL=udp           # udp (default) | tcp
+SSH_TERMINAL_MCP_SYSLOG_FORMAT=rfc5424         # rfc5424 (default) | rfc3164
+SSH_TERMINAL_MCP_SYSLOG_FACILITY=local0        # name or 0..23
+```
+
+Logging is **off** unless a syslog host (or `SSH_TERMINAL_MCP_LOG_STDERR=1`, or `SSH_TERMINAL_MCP_AUDIT_FILE=<path>`) is configured. The secret filter combines a known-secret registry (the API key, every stored/resolved credential and vault value), secret-field redaction, and pattern detection (PEM/OpenSSH keys, JWTs, provider API keys, URL credentials, `Authorization` headers, `key=value` assignments). Full event schema, every env var, and the redaction model are in **[docs/LOGGING.md](docs/LOGGING.md)**.
+
 ## Typical workflow
 
 1. **Save a host** (key or password):
@@ -239,6 +258,7 @@ Tool: `ssh_add_host`
 - Host passwords and private keys stored via `ssh_add_host` live in `hosts.json`. Keep that directory private; prefer `privateKeyPath` over inline keys when possible.
 - Inline credentials passed only to `ssh_connect` are not persisted.
 - This server can run arbitrary remote commands — only enable it for trusted agent sessions.
+- Audit logs are filtered for secrets before they are sent to syslog (see [docs/LOGGING.md](docs/LOGGING.md)). The filter is defense-in-depth, not a guarantee: keep the syslog channel on a trusted network, and prefer TCP to a host you control for anything crossing untrusted links.
 
 ## License
 

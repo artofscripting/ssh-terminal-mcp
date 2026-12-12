@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import { CONFIG_DIR, SECRETS_FILE } from "../constants.js";
+import { registerSecret } from "../logging/redact.js";
 
 interface VaultFile {
   version: 1;
@@ -61,6 +62,7 @@ export class SecretVault {
   set(name: string, value: string): void {
     const keyName = name.trim();
     if (!keyName) throw new Error("Secret name is required.");
+    registerSecret(value, "vault-value");
     const vault = readVault();
     const key = deriveKey(Buffer.from(vault.salt, "base64"));
     const iv = crypto.randomBytes(12);
@@ -90,7 +92,9 @@ export class SecretVault {
       decipher.update(Buffer.from(entry.data, "base64")),
       decipher.final(),
     ]);
-    return out.toString("utf8");
+    const value = out.toString("utf8");
+    registerSecret(value, "vault-value");
+    return value;
   }
 
   has(name: string): boolean {

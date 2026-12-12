@@ -118,4 +118,4 @@ foreach ($dir in ($InstallDirs + $DataDirs + @($UserDir))) {
 }
 Write-Host ""
 Write-Host "Done. You can now run the fresh installer:" -ForegroundColor Green
-Write-Host "  dist-installer\SSH-Terminal-MCP-Setup-1.3.0.exe"
+Write-Host "  dist-installer\SSH-Terminal-MCP-Setup-1.4.0.exe"

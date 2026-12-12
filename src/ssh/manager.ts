@@ -1,4 +1,5 @@
 import { DEFAULT_RECONNECT_ATTEMPTS, DEFAULT_RECONNECT_DELAY_MS } from "../constants.js";
+import { auditLog } from "../logging/logger.js";
 import { hostStore } from "../profiles/store.js";
 import type {
   ConnectOptions,
@@ -70,6 +71,21 @@ export class SshManager {
     if (this.reconnecting.has(conn.id)) return;
     this.reconnecting.add(conn.id);
     const max = conn.target.reconnectAttempts ?? DEFAULT_RECONNECT_ATTEMPTS;
+    const connTarget = {
+      connectionId: conn.id,
+      host: conn.target.host,
+      port: conn.target.port,
+      username: conn.target.username,
+      profile: conn.target.profile,
+    };
+    auditLog.log({
+      event: "connection.drop",
+      category: "connection",
+      level: "warning",
+      outcome: "error",
+      summary: `connection dropped · ${conn.id} (auto-reconnect up to ${max}x)`,
+      target: connTarget,
+    });
     try {
       for (let i = 0; i < max; i++) {
         await sleep(DEFAULT_RECONNECT_DELAY_MS * (i + 1));
@@ -82,6 +98,14 @@ export class SshManager {
             c.on("error", () => undefined);
           }
           conn.adoptClient(final.client, final.fingerprint);
+          auditLog.log({
+            event: "connection.reconnect",
+            category: "connection",
+            level: "notice",
+            outcome: "ok",
+            summary: `reconnected · ${conn.id} (attempt ${i + 1}/${max})`,
+            target: { ...connTarget, attempt: i + 1, fingerprint: final.fingerprint },
+          });
           return;
         } catch (err) {
           console.error(
@@ -90,6 +114,14 @@ export class SshManager {
           );
         }
       }
+      auditLog.log({
+        event: "connection.reconnect",
+        category: "connection",
+        level: "error",
+        outcome: "error",
+        summary: `reconnect gave up · ${conn.id} after ${max} attempts`,
+        target: connTarget,
+      });
     } finally {
       this.reconnecting.delete(conn.id);
     }

@@ -14,7 +14,7 @@
 ; ============================================================================
 
 #define MyAppName "SSH Terminal MCP"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "SSH Terminal MCP"
 #define MyAppExeName "ssh-terminal-mcp.exe"
 #define MyServiceId "ssh-terminal"
@@ -103,11 +103,17 @@ begin
   ParamsPage.Add('Bind address (use 127.0.0.1 for localhost only):', False);
   ParamsPage.Add('Port:', False);
   ParamsPage.Add('Allowed browser origins for CORS (comma-separated; origin only, no path):', False);
+  ParamsPage.Add('Syslog server for audit logs (host or host:port; blank = disabled):', False);
+  ParamsPage.Add('Syslog transport (udp or tcp):', False);
   ParamsPage.Values[0] := '127.0.0.1';
   ParamsPage.Values[1] := '5500';
   { CORS matches the request Origin exactly (scheme+host+port), so one origin
     entry covers every page/path on that host, e.g. the AI-Cyber-Operator pages. }
   ParamsPage.Values[2] := 'https://artofscripting.github.io';
+  { Audit logging: every tool call / connection event is sent to this syslog
+    collector with secrets stripped (passwords, keys, tokens replaced by an MD5). }
+  ParamsPage.Values[3] := '';
+  ParamsPage.Values[4] := 'udp';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -127,6 +133,14 @@ begin
     if (p < 1) or (p > 65535) then
     begin
       MsgBox('Port must be a number between 1 and 65535.', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+    if (Trim(ParamsPage.Values[4]) <> '') and
+       (LowerCase(Trim(ParamsPage.Values[4])) <> 'udp') and
+       (LowerCase(Trim(ParamsPage.Values[4])) <> 'tcp') then
+    begin
+      MsgBox('Syslog transport must be "udp" or "tcp" (or blank).', mbError, MB_OK);
       Result := False;
       Exit;
     end;
@@ -159,9 +173,10 @@ begin
   Sleep(2500);
 end;
 
-procedure WriteServiceXml(const HostAddr, Port, Cors, DataDir, VaultUser, UserProfile: string);
+procedure WriteServiceXml(const HostAddr, Port, Cors, DataDir, VaultUser, UserProfile, SyslogServer, SyslogProto: string);
 var
-  xml, envs: string;
+  xml, envs, sHost, sPort, sProto: string;
+  colon: Integer;
 begin
   envs :=
     '  <env name="TRANSPORT" value="http" />' + #13#10 +
@@ -174,6 +189,25 @@ begin
     '  <env name="HOME" value="' + XmlEscape(UserProfile) + '" />' + #13#10;
   if Trim(Cors) <> '' then
     envs := envs + '  <env name="SSH_TERMINAL_CORS_ORIGINS" value="' + XmlEscape(Cors) + '" />' + #13#10;
+
+  { Audit logging over syslog. Split an optional host:port; default port 514. }
+  if Trim(SyslogServer) <> '' then
+  begin
+    sHost := Trim(SyslogServer);
+    sPort := '514';
+    colon := Pos(':', sHost);
+    if colon > 0 then
+    begin
+      sPort := Copy(sHost, colon + 1, Length(sHost) - colon);
+      sHost := Copy(sHost, 1, colon - 1);
+    end;
+    sProto := LowerCase(Trim(SyslogProto));
+    if sProto = '' then sProto := 'udp';
+    envs := envs +
+      '  <env name="SSH_TERMINAL_MCP_SYSLOG_HOST" value="' + XmlEscape(sHost) + '" />' + #13#10 +
+      '  <env name="SSH_TERMINAL_MCP_SYSLOG_PORT" value="' + XmlEscape(sPort) + '" />' + #13#10 +
+      '  <env name="SSH_TERMINAL_MCP_SYSLOG_PROTOCOL" value="' + XmlEscape(sProto) + '" />' + #13#10;
+  end;
 
   xml :=
     '<service>' + #13#10 +
@@ -197,15 +231,20 @@ begin
   SaveStringToFile(ExpandConstant('{app}\winsw.xml'), xml, False);
 end;
 
-procedure WriteConnectInfo(const HostAddr, Port, ApiKey, DataDir: string);
+procedure WriteConnectInfo(const HostAddr, Port, ApiKey, DataDir, SyslogServer, SyslogProto: string);
 var
-  info, keyShown, base: string;
+  info, keyShown, base, auditLine: string;
 begin
   base := 'http://' + HostAddr + ':' + Port;
   if ApiKey <> '' then
     keyShown := ApiKey
   else
     keyShown := '(not captured yet - see ' + DataDir + '\api-key, or the service log)';
+  if Trim(SyslogServer) <> '' then
+    auditLine := 'Audit logs:        syslog ' + LowerCase(SyslogProto) + '://' + SyslogServer +
+      ' (secrets stripped, MD5 left in place)' + #13#10
+  else
+    auditLine := 'Audit logs:        disabled (re-run Setup to add a syslog server)' + #13#10;
 
   info :=
     '{#MyAppName} - Connection Info' + #13#10 +
@@ -220,7 +259,8 @@ begin
     '  ' + keyShown + #13#10 + #13#10 +
     'Config / data dir: ' + DataDir + #13#10 +
     '  (hosts.json, api-key, encrypted secrets)' + #13#10 +
-    'Service logs:      ' + ExpandConstant('{app}\logs') + #13#10 + #13#10 +
+    'Service logs:      ' + ExpandConstant('{app}\logs') + #13#10 +
+    auditLine + #13#10 +
     '--------------------------------------------------------------------' + #13#10 +
     'Add to Claude Code (CLI):' + #13#10 + #13#10 +
     '  claude mcp add --transport http ssh-terminal ' + base + '/mcp --header "Authorization: Bearer ' + keyShown + '"' + #13#10 + #13#10 +
@@ -259,6 +299,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   rc, i: Integer;
   dataDir, apiKey, hostAddr, port, cors, vaultUser, userProfile, keyFile: string;
+  syslogServer, syslogProto: string;
   raw: AnsiString;
 begin
   if CurStep = ssPostInstall then
@@ -266,6 +307,8 @@ begin
     hostAddr := Trim(ParamsPage.Values[0]);
     port := Trim(ParamsPage.Values[1]);
     cors := Trim(ParamsPage.Values[2]);
+    syslogServer := Trim(ParamsPage.Values[3]);
+    syslogProto := Trim(ParamsPage.Values[4]);
     dataDir := ExpandConstant('{commonappdata}\ssh-terminal');
     vaultUser := GetEnv('USERNAME');
     userProfile := GetEnv('USERPROFILE');
@@ -275,7 +318,7 @@ begin
     ForceDirectories(dataDir);
     ForceDirectories(ExpandConstant('{app}\logs'));
 
-    WriteServiceXml(hostAddr, port, cors, dataDir, vaultUser, userProfile);
+    WriteServiceXml(hostAddr, port, cors, dataDir, vaultUser, userProfile, syslogServer, syslogProto);
 
     Exec(ExpandConstant('{app}\winsw.exe'), 'install', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
     Exec(ExpandConstant('{app}\winsw.exe'), 'start', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
@@ -296,7 +339,7 @@ begin
       end;
     end;
 
-    WriteConnectInfo(hostAddr, port, apiKey, dataDir);
+    WriteConnectInfo(hostAddr, port, apiKey, dataDir, syslogServer, syslogProto);
     WriteStartMenuShortcuts(hostAddr, port);
 
     if apiKey <> '' then

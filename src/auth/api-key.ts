@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { NextFunction, Request, Response } from "express";
 import { CONFIG_DIR } from "../constants.js";
+import { auditLog } from "../logging/logger.js";
 
 export const API_KEY_FILE = path.join(CONFIG_DIR, "api-key");
 export const API_KEY_ENV = "SSH_TERMINAL_MCP_API_KEY";
@@ -69,6 +70,20 @@ export function createApiKeyMiddleware(expectedKey: string) {
   ): void {
     const provided = extractApiKey(req);
     if (!provided || !timingSafeEqualString(provided, expectedKey)) {
+      // Security audit: record the denied attempt — never the attempted key.
+      auditLog.log({
+        event: "auth.denied",
+        category: "server",
+        level: "warning",
+        outcome: "error",
+        summary: `API key rejected · ${req.method} ${req.path}`,
+        target: {
+          method: req.method,
+          path: req.path,
+          ip: req.ip,
+          keyProvided: Boolean(provided),
+        },
+      });
       res.setHeader("WWW-Authenticate", 'Bearer realm="ssh-terminal-mcp"');
       res.status(401).json({
         error: "unauthorized",

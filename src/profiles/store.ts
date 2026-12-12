@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CONFIG_DIR, DEFAULT_PORT, HOSTS_FILE } from "../constants.js";
+import { registerSecret } from "../logging/redact.js";
 import { secretVault } from "../secrets/vault.js";
 import type {
   AuthMethod,
@@ -274,6 +275,10 @@ export class HostStore {
     ] as const) {
       if (!next[key]) delete next[key];
     }
+
+    registerSecret(next.password, "password");
+    registerSecret(next.passphrase, "passphrase");
+    registerSecret(next.privateKey, "privatekey");
 
     if (existing) {
       Object.assign(existing, next);

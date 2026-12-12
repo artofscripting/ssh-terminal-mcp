@@ -2,6 +2,7 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { SERVER_NAME, SERVER_VERSION } from "./constants.js";
 import { startHttpServer } from "./http.js";
+import { auditLog, prepareAuditFile } from "./logging/logger.js";
 import { createServer } from "./server.js";
 import { sshManager } from "./ssh/manager.js";
 
@@ -17,13 +18,31 @@ process.on("unhandledRejection", (err) => {
 
 async function main(): Promise<void> {
   if (transport === "stdio") {
+    prepareAuditFile();
     const handle = serveStdio(createServer);
+    if (auditLog.enabled) {
+      console.error(`  Audit    syslog ${auditLog.describeTarget()}`);
+    }
+    auditLog.log({
+      event: "server.start",
+      category: "server",
+      level: "notice",
+      summary: `${SERVER_NAME} v${SERVER_VERSION} running on stdio`,
+      target: { transport: "stdio" },
+    });
     const shutdown = () => {
+      auditLog.log({
+        event: "server.stop",
+        category: "server",
+        level: "notice",
+        summary: `${SERVER_NAME} shutting down`,
+      });
       try {
         sshManager.disconnectAll();
       } catch {
         // ignore
       }
+      auditLog.close();
       void handle.close();
     };
     process.on("SIGINT", shutdown);
