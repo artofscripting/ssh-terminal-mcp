@@ -12,6 +12,7 @@ An extensive [Model Context Protocol](https://modelcontextprotocol.io) server th
 - **Exec**: one-shot remote commands with timeout / optional PTY
 - **SFTP**: list, read, write, upload, download, mkdir, remove
 - **Resources**: `ssh://hosts`, `ssh://connections`, `ssh://sessions`, `ssh://session/{id}/output`
+- **HTTPS / TLS**: optional — tick a box at setup (or set `SSH_TERMINAL_MCP_TLS=1`) and the endpoint is served over TLS; a self-signed cert is generated and reused, or bring your own cert + key
 - **Audit logging**: every tool call, connection event and web-terminal write streamed to a **syslog** server (UDP/TCP, RFC 5424/3164) with a robust secret filter — passwords, keys and tokens are replaced by an MD5 so nothing sensitive leaves the box ([details](docs/LOGGING.md))
 
 ## Requirements
@@ -41,7 +42,7 @@ A single self-contained installer — **`SSH-Terminal-MCP-Setup-<version>.exe`**
 ```powershell
 npm install
 npm run build:installer
-# -> dist-installer\SSH-Terminal-MCP-Setup-1.4.0.exe
+# -> dist-installer\SSH-Terminal-MCP-Setup-1.5.0.exe
 ```
 
 The build pipeline (tsc → esbuild bundle → Node SEA → WinSW → Inno Setup) lives in [`scripts/build-installer.ps1`](scripts/build-installer.ps1) and [`installer/ssh-terminal-mcp.iss`](installer/ssh-terminal-mcp.iss).
@@ -157,6 +158,22 @@ SSH_TERMINAL_CORS_ORIGINS=https://artofscripting.github.io,http://localhost:5173
 - Allowed origins get `Access-Control-Allow-Origin` (echoed), methods `GET, POST, DELETE, OPTIONS`, and `Access-Control-Expose-Headers: Mcp-Session-Id` (required so the client can read the session id after initialize).
 - `GET` / `POST` / `DELETE` still require the bearer API key. Do not set `Access-Control-Allow-Credentials`.
 - Keep the allowlist tight: the API key will live in the browser app’s storage.
+
+## HTTPS (TLS)
+
+The Windows installer has a **"Serve the MCP server over HTTPS (TLS)"** checkbox. From source or a service XML, set env vars:
+
+```bash
+SSH_TERMINAL_MCP_TLS=1                              # enable HTTPS
+# optional — bring your own cert (PEM); otherwise a self-signed one is used:
+SSH_TERMINAL_MCP_TLS_CERT=/path/fullchain.pem
+SSH_TERMINAL_MCP_TLS_KEY=/path/privkey.pem
+```
+
+- **Why:** a browser app served over HTTPS (e.g. GitHub Pages) is blocked by the browser from calling a plaintext `http://` endpoint on a LAN host (mixed content). Serving the MCP endpoint over HTTPS fixes that. (Calls to `http://localhost`/`127.0.0.1` are exempt, so TLS is mainly needed when binding to a routable address.)
+- **Self-signed:** when enabled without a cert/key, a self-signed certificate (SAN: the bind host + `localhost` + `127.0.0.1`, valid 10 years) is generated once into `tls-cert.pem` / `tls-key.pem` in the data dir and reused. Browsers show a one-time warning — open `https://<host>:<port>/health` and trust it, or import the cert.
+- **Bring your own:** point `…_TLS_CERT` / `…_TLS_KEY` at a real CA-issued cert (e.g. an internal CA or Let's Encrypt) for warning-free TLS.
+- When HTTPS is on, update your client config URLs to `https://…` (the transport is still MCP Streamable HTTP; only the scheme changes).
 
 ## Audit logging (syslog)
 

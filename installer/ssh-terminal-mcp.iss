@@ -14,7 +14,7 @@
 ; ============================================================================
 
 #define MyAppName "SSH Terminal MCP"
-#define MyAppVersion "1.4.0"
+#define MyAppVersion "1.5.0"
 #define MyAppPublisher "SSH Terminal MCP"
 #define MyAppExeName "ssh-terminal-mcp.exe"
 #define MyServiceId "ssh-terminal"
@@ -80,6 +80,7 @@ Type: files; Name: "{group}\{#MyAppName} Terminal.url"
 [Code]
 var
   ParamsPage: TInputQueryWizardPage;
+  TlsPage: TInputOptionWizardPage;
 
 const
   SERVICE_ID = '{#MyServiceId}';
@@ -105,6 +106,8 @@ begin
   ParamsPage.Add('Allowed browser origins for CORS (comma-separated; origin only, no path):', False);
   ParamsPage.Add('Syslog server for audit logs (host or host:port; blank = disabled):', False);
   ParamsPage.Add('Syslog transport (udp or tcp):', False);
+  ParamsPage.Add('TLS certificate PEM path (optional; blank = self-signed):', False);
+  ParamsPage.Add('TLS private key PEM path (optional; required if cert set):', False);
   ParamsPage.Values[0] := '127.0.0.1';
   ParamsPage.Values[1] := '5500';
   { CORS matches the request Origin exactly (scheme+host+port), so one origin
@@ -114,6 +117,21 @@ begin
     collector with secrets stripped (passwords, keys, tokens replaced by an MD5). }
   ParamsPage.Values[3] := '';
   ParamsPage.Values[4] := 'udp';
+  ParamsPage.Values[5] := '';
+  ParamsPage.Values[6] := '';
+
+  { HTTPS on/off checkbox. A self-signed cert is generated on first start and
+    reused, unless a certificate + key path are given above. }
+  TlsPage := CreateInputOptionPage(ParamsPage.ID,
+    'Transport Security (HTTPS)',
+    'Encrypt the MCP endpoint with TLS.',
+    'Enable this so a browser app served over HTTPS can reach the server without' + #13#10 +
+    'mixed-content errors. A self-signed certificate is generated automatically on' + #13#10 +
+    'first start (reused afterwards), unless you supplied your own cert + key above.' + #13#10 +
+    'With a self-signed cert, trust it once in the browser (open the /health URL).',
+    False, False);
+  TlsPage.Add('Serve the MCP server over HTTPS (TLS)');
+  TlsPage.Values[0] := False;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -144,6 +162,28 @@ begin
       Result := False;
       Exit;
     end;
+    { TLS cert and key must be supplied together, and must exist. }
+    if (Trim(ParamsPage.Values[5]) <> '') or (Trim(ParamsPage.Values[6]) <> '') then
+    begin
+      if (Trim(ParamsPage.Values[5]) = '') or (Trim(ParamsPage.Values[6]) = '') then
+      begin
+        MsgBox('Provide BOTH a TLS certificate and a private key path, or leave both blank for a self-signed certificate.', mbError, MB_OK);
+        Result := False;
+        Exit;
+      end;
+      if not FileExists(Trim(ParamsPage.Values[5])) then
+      begin
+        MsgBox('TLS certificate file not found:' + #13#10 + Trim(ParamsPage.Values[5]), mbError, MB_OK);
+        Result := False;
+        Exit;
+      end;
+      if not FileExists(Trim(ParamsPage.Values[6])) then
+      begin
+        MsgBox('TLS private key file not found:' + #13#10 + Trim(ParamsPage.Values[6]), mbError, MB_OK);
+        Result := False;
+        Exit;
+      end;
+    end;
   end;
 end;
 
@@ -173,7 +213,7 @@ begin
   Sleep(2500);
 end;
 
-procedure WriteServiceXml(const HostAddr, Port, Cors, DataDir, VaultUser, UserProfile, SyslogServer, SyslogProto: string);
+procedure WriteServiceXml(const HostAddr, Port, Cors, DataDir, VaultUser, UserProfile, SyslogServer, SyslogProto, Scheme, TlsCert, TlsKey: string);
 var
   xml, envs, sHost, sPort, sProto: string;
   colon: Integer;
@@ -209,11 +249,22 @@ begin
       '  <env name="SSH_TERMINAL_MCP_SYSLOG_PROTOCOL" value="' + XmlEscape(sProto) + '" />' + #13#10;
   end;
 
+  { HTTPS / TLS. Checkbox turns it on; a self-signed cert is generated on first
+    start unless an explicit cert + key path are supplied. }
+  if Scheme = 'https' then
+  begin
+    envs := envs + '  <env name="SSH_TERMINAL_MCP_TLS" value="true" />' + #13#10;
+    if (Trim(TlsCert) <> '') and (Trim(TlsKey) <> '') then
+      envs := envs +
+        '  <env name="SSH_TERMINAL_MCP_TLS_CERT" value="' + XmlEscape(Trim(TlsCert)) + '" />' + #13#10 +
+        '  <env name="SSH_TERMINAL_MCP_TLS_KEY" value="' + XmlEscape(Trim(TlsKey)) + '" />' + #13#10;
+  end;
+
   xml :=
     '<service>' + #13#10 +
     '  <id>' + SERVICE_ID + '</id>' + #13#10 +
     '  <name>{#MyAppName}</name>' + #13#10 +
-    '  <description>SSH Terminal MCP Streamable HTTP server (API key required). Endpoint http://' +
+    '  <description>SSH Terminal MCP Streamable HTTP server (API key required). Endpoint ' + Scheme + '://' +
         XmlEscape(HostAddr) + ':' + XmlEscape(Port) + '/mcp</description>' + #13#10 +
     '  <executable>' + XmlEscape(ExpandConstant('{app}\{#MyAppExeName}')) + '</executable>' + #13#10 +
     '  <workingdirectory>' + XmlEscape(ExpandConstant('{app}')) + '</workingdirectory>' + #13#10 +
@@ -231,11 +282,11 @@ begin
   SaveStringToFile(ExpandConstant('{app}\winsw.xml'), xml, False);
 end;
 
-procedure WriteConnectInfo(const HostAddr, Port, ApiKey, DataDir, SyslogServer, SyslogProto: string);
+procedure WriteConnectInfo(const HostAddr, Port, ApiKey, DataDir, SyslogServer, SyslogProto, Scheme, TlsCert: string);
 var
-  info, keyShown, base, auditLine: string;
+  info, keyShown, base, auditLine, tlsLine: string;
 begin
-  base := 'http://' + HostAddr + ':' + Port;
+  base := Scheme + '://' + HostAddr + ':' + Port;
   if ApiKey <> '' then
     keyShown := ApiKey
   else
@@ -245,6 +296,16 @@ begin
       ' (secrets stripped, MD5 left in place)' + #13#10
   else
     auditLine := 'Audit logs:        disabled (re-run Setup to add a syslog server)' + #13#10;
+  if Scheme = 'https' then
+  begin
+    if Trim(TlsCert) <> '' then
+      tlsLine := 'TLS:               on (your certificate: ' + Trim(TlsCert) + ')' + #13#10
+    else
+      tlsLine := 'TLS:               on (self-signed; cert at ' + DataDir + '\tls-cert.pem).' + #13#10 +
+                 '                   Browsers warn once - open ' + base + '/health and trust it.' + #13#10;
+  end
+  else
+    tlsLine := 'TLS:               off (re-run Setup and tick HTTPS to enable)' + #13#10;
 
   info :=
     '{#MyAppName} - Connection Info' + #13#10 +
@@ -260,7 +321,8 @@ begin
     'Config / data dir: ' + DataDir + #13#10 +
     '  (hosts.json, api-key, encrypted secrets)' + #13#10 +
     'Service logs:      ' + ExpandConstant('{app}\logs') + #13#10 +
-    auditLine + #13#10 +
+    auditLine +
+    tlsLine + #13#10 +
     '--------------------------------------------------------------------' + #13#10 +
     'Add to Claude Code (CLI):' + #13#10 + #13#10 +
     '  claude mcp add --transport http ssh-terminal ' + base + '/mcp --header "Authorization: Bearer ' + keyShown + '"' + #13#10 + #13#10 +
@@ -283,11 +345,11 @@ begin
   SaveStringToFile(ExpandConstant('{app}\connect-info.txt'), info, False);
 end;
 
-procedure WriteStartMenuShortcuts(const HostAddr, Port: string);
+procedure WriteStartMenuShortcuts(const HostAddr, Port, Scheme: string);
 var
   base: string;
 begin
-  base := 'http://' + HostAddr + ':' + Port;
+  base := Scheme + '://' + HostAddr + ':' + Port;
   ForceDirectories(ExpandConstant('{group}'));
   SaveStringToFile(ExpandConstant('{group}\{#MyAppName} Docs.url'),
     '[InternetShortcut]' + #13#10 + 'URL=' + base + '/docs' + #13#10, False);
@@ -299,7 +361,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   rc, i: Integer;
   dataDir, apiKey, hostAddr, port, cors, vaultUser, userProfile, keyFile: string;
-  syslogServer, syslogProto: string;
+  syslogServer, syslogProto, scheme, tlsCert, tlsKey: string;
   raw: AnsiString;
 begin
   if CurStep = ssPostInstall then
@@ -309,6 +371,9 @@ begin
     cors := Trim(ParamsPage.Values[2]);
     syslogServer := Trim(ParamsPage.Values[3]);
     syslogProto := Trim(ParamsPage.Values[4]);
+    tlsCert := Trim(ParamsPage.Values[5]);
+    tlsKey := Trim(ParamsPage.Values[6]);
+    if TlsPage.Values[0] then scheme := 'https' else scheme := 'http';
     dataDir := ExpandConstant('{commonappdata}\ssh-terminal');
     vaultUser := GetEnv('USERNAME');
     userProfile := GetEnv('USERPROFILE');
@@ -318,7 +383,7 @@ begin
     ForceDirectories(dataDir);
     ForceDirectories(ExpandConstant('{app}\logs'));
 
-    WriteServiceXml(hostAddr, port, cors, dataDir, vaultUser, userProfile, syslogServer, syslogProto);
+    WriteServiceXml(hostAddr, port, cors, dataDir, vaultUser, userProfile, syslogServer, syslogProto, scheme, tlsCert, tlsKey);
 
     Exec(ExpandConstant('{app}\winsw.exe'), 'install', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
     Exec(ExpandConstant('{app}\winsw.exe'), 'start', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, rc);
@@ -339,12 +404,12 @@ begin
       end;
     end;
 
-    WriteConnectInfo(hostAddr, port, apiKey, dataDir, syslogServer, syslogProto);
-    WriteStartMenuShortcuts(hostAddr, port);
+    WriteConnectInfo(hostAddr, port, apiKey, dataDir, syslogServer, syslogProto, scheme, tlsCert);
+    WriteStartMenuShortcuts(hostAddr, port, scheme);
 
     if apiKey <> '' then
       MsgBox('{#MyAppName} is installed and running.' + #13#10 + #13#10 +
-             'Endpoint: http://' + hostAddr + ':' + port + '/mcp' + #13#10 +
+             'Endpoint: ' + scheme + '://' + hostAddr + ':' + port + '/mcp' + #13#10 +
              'API key:  ' + apiKey + #13#10 + #13#10 +
              'Full connection info and client config were saved to:' + #13#10 +
              ExpandConstant('{app}\connect-info.txt'), mbInformation, MB_OK)
